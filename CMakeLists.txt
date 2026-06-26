@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.10)
 cmake_policy(SET CMP0076 NEW)
 
-project(nightingale VERSION 1.0)
+# OBJC is needed for nativefiledialog's nfd_cocoa.m (Objective-C) on macOS.
+project(nightingale VERSION 1.0 LANGUAGES C CXX OBJC)
 
 add_executable(nightingale)
 set_property(TARGET nightingale PROPERTY CXX_STANDARD 14)
@@ -42,8 +43,10 @@ find_package(OpenGL REQUIRED)
 include_directories(
     libs/gl3w)
 
-target_compile_definitions(nightingale 
-    PRIVATE BUILT_RESOURCE_PATH=${PROJECT_SOURCE_DIR})
+target_compile_definitions(nightingale
+    PRIVATE BUILT_RESOURCE_PATH=${PROJECT_SOURCE_DIR}
+    # Required before any imgui include so ImVec2 math operators are available.
+    PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
 
 target_link_libraries(nightingale
     imgui

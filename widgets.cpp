@@ -4,7 +4,7 @@
 
 #include "widgets.h"
 
-#define IMGUI_DEFINE_MATH_OPERATORS
+// IMGUI_DEFINE_MATH_OPERATORS is defined globally by the build (CMakeLists.txt).
 #include "imgui_internal.h"
 
 
@@ -70,17 +70,18 @@ bool KnobScalar(const char* label, ImGuiDataType data_type, void* p_data, float 
     if (format == NULL)
         format = ImGui::DataTypeGetInfo(data_type)->PrintFmt;
 
-    const bool hovered = ImGui::ItemHoverable(frame_bb, id);
+    const bool hovered = ImGui::ItemHoverable(frame_bb, id, g.LastItemData.ItemFlags);
     bool temp_input_is_active = temp_input_allowed && ImGui::TempInputIsActive(id);
     if (!temp_input_is_active)
     {
-        // Tabbing or CTRL-clicking on Drag turns it into an InputText
-        const bool input_requested_by_tabbing = temp_input_allowed && (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_FocusedByTabbing) != 0;
+        // Tabbing or CTRL-clicking on Drag turns it into an InputText.
+        // (Tabbing now arrives via NavActivateId; NavActivateInputId was folded
+        //  into NavActivateFlags & ImGuiActivateFlags_PreferInput in newer imgui.)
         const bool clicked = (hovered && g.IO.MouseClicked[0]);
         const bool double_clicked = (hovered && g.IO.MouseClickedCount[0] == 2);
-        const bool make_active = (input_requested_by_tabbing || clicked || double_clicked || g.NavActivateId == id || g.NavActivateInputId == id);
+        const bool make_active = (clicked || double_clicked || g.NavActivateId == id);
         if (make_active && temp_input_allowed)
-            if (input_requested_by_tabbing || (clicked && g.IO.KeyCtrl) || double_clicked || g.NavActivateInputId == id)
+            if ((clicked && g.IO.KeyCtrl) || double_clicked || (g.NavActivateId == id && (g.NavActivateFlags & ImGuiActivateFlags_PreferInput)))
                 temp_input_is_active = true;
 
         if (make_active && !temp_input_is_active)
@@ -154,6 +155,6 @@ bool KnobScalar(const char* label, ImGuiDataType data_type, void* p_data, float 
     if (label_size.x > 0.0f)
         ImGui::RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y), label);
 
-    IMGUI_TEST_ENGINE_ITEM_INFO(id, label, window->DC.ItemFlags);
+    IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
     return value_changed;
 }

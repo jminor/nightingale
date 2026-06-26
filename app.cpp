@@ -13,7 +13,7 @@
 
 #include "nfd.h"
 
-#define IMGUI_DEFINE_MATH_OPERATORS
+// IMGUI_DEFINE_MATH_OPERATORS is defined globally by the build (CMakeLists.txt).
 #include "imgui_internal.h"
 
 void DrawAudioPanel();

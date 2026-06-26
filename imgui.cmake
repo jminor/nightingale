@@ -5,15 +5,9 @@ if (TARGET imgui)
 else()
     message(STATUS "Installing imgui")
 
-    include(FetchContent)
-
-    FetchContent_Declare(imgui
-        GIT_REPOSITORY "https://github.com/ocornut/imgui.git"
-        #GIT_TAG "master"
-        GIT_TAG "docking"
-        GIT_SHALLOW ON)
-    FetchContent_MakeAvailable(imgui)
-    set(IMGUI_DIR ${imgui_SOURCE_DIR})
+    # imgui is vendored as a git submodule at libs/imgui (run
+    # `git submodule update --init` to populate it).
+    set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs/imgui)
 
 #    FetchContent_Declare(imgui_with_addons
 #        GIT_REPOSITORY "https://github.com/Flix01/imgui.git"
