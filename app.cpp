@@ -817,7 +817,7 @@ void DrawAudioPanel()
     {
         ImGui::BeginGroup();
         {
-            if (ImGui::SliderFloat("POS", &appState.playhead, 0.0f, duration, timecode_from(appState.playhead))) {
+            if (ImGui::SliderFloat("##POS", &appState.playhead, 0.0f, duration, timecode_from(appState.playhead))) {
                 Seek(appState.playhead);
             }
 
@@ -851,7 +851,7 @@ void DrawAudioPanel()
 
         // this shows the mixed output waveform
         ImGui::PlotLines(
-                         "PCM",
+                         "##WAV",
                          GetData(), //appState.audio.getWave(),
                          //                         DataLen() / GetChannels(),
                          min(appState.wav_len, DataLen()) / GetChannels(),  // values_count
@@ -866,7 +866,7 @@ void DrawAudioPanel()
         ImGui::SameLine();
 
         float wav_len = appState.wav_len;
-        if (KnobFloat("##PCM Zoom", &wav_len, 10.0f, 128, DataLen(), "%.0f")) {
+        if (KnobFloat("WAV", &wav_len, 10.0f, 128, DataLen(), "%.0f")) {
             appState.wav_len = wav_len;
         }
 
@@ -886,20 +886,16 @@ void DrawAudioPanel()
             DrawFftHeatmap("##FFTHeat", ImVec2(width,100), fft, n_bins, 0, 5);
         }
 
-        // Tuck the toggle right against the graph using the same inner spacing
-        // the old built-in "FFT" plot label used.
-        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-
-        // The FFT label doubles as a 2-line toggle between the histogram (FFT)
-        // and the scrolling heatmap (FRQ).
-        FftModeToggle("##FFTMode", &appState.freq_heatmap);
-
         ImGui::SameLine();
 
         float fft_len = appState.fft_len;
         if (KnobFloat("##FFT Zoom", &fft_len, 10.0f, 16, DataLen(), "%.0f")) {
             appState.fft_len = fft_len;
         }
+
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+
+        FftModeToggle("##FFTMode", &appState.freq_heatmap);
     }
     ImGui::EndGroup();
 
