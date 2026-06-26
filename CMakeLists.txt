@@ -60,6 +60,13 @@ if (APPLE)
   target_link_libraries(nightingale ${COCOA_LIBRARY})
   find_library(OPENGL_LIBRARY OpenGL)
   target_link_libraries(nightingale ${OPENGL_LIBRARY})
+  # Core Audio frameworks for miniaudio (see MA_NO_RUNTIME_LINKING in audio.cpp).
+  find_library(COREAUDIO_LIBRARY CoreAudio)
+  target_link_libraries(nightingale ${COREAUDIO_LIBRARY})
+  find_library(AUDIOUNIT_LIBRARY AudioUnit)
+  target_link_libraries(nightingale ${AUDIOUNIT_LIBRARY})
+  find_library(AUDIOTOOLBOX_LIBRARY AudioToolbox)
+  target_link_libraries(nightingale ${AUDIOTOOLBOX_LIBRARY})
 endif (APPLE)
 
 #set_source_files_properties(embedded_font_ShareTechMono.inc PROPERTIES GENERATED 1)

@@ -1,5 +1,12 @@
 #define MINIAUDIO_IMPLEMENTATION
 
+// On macOS, link the Core Audio frameworks directly instead of dlopen()'ing
+// them at runtime. The default runtime-linking path (dlopen of
+// "CoreAudio.framework/CoreAudio" with a relative path) can fail to resolve,
+// causing miniaudio to silently fall back to the Null backend (no sound).
+// Frameworks are linked in CMakeLists.txt.
+#define MA_NO_RUNTIME_LINKING
+
 #include "audio.h"
 
 #include <stdio.h>
