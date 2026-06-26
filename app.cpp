@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <math.h>
 
+#include <vector>
+
 #include "imgui.h"
 
 #include "audio.h"
@@ -372,6 +374,139 @@ void DrawVolumeMeter(const char *label, ImVec2 size, float volume, float peak)
     dl->AddLine(start, ImVec2(start.x + size.x, start.y), highlight_color);
 }
 
+// Map a normalized magnitude t in [0,1] to a heatmap color, using the app
+// theme (same colors as the volume meter) so quiet bins stay dim and loud bins
+// glow with the accent color.
+ImU32 HeatColor(float t)
+{
+    t = ImSaturate(t);
+    return ImLerpColors(ImGui::GetColorU32(ImGuiCol_FrameBg),
+                        ImGui::GetColorU32(ImGuiCol_SliderGrab),
+                        boost(t));
+}
+
+// Vertically scrolling frequency heatmap (waterfall spectrogram). Each call
+// appends one line from the current FFT buffer at the top; older lines flow
+// downward. Colors map magnitude through HeatColor().
+void DrawFftHeatmap(const char *id, ImVec2 size, const float *fft, int n_bins,
+                    float scale_min, float scale_max)
+{
+    ImGuiStyle& style = ImGui::GetStyle();
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    ImVec2 pos = window->DC.CursorPos; // in screen space
+
+    int n_rows = (int)size.y;
+    if (n_rows < 1) n_rows = 1;
+    int row_stride = fft_size();
+
+    // Ring buffer of rows; each row holds a full FFT frame. Reallocated if the
+    // display height or FFT size changes.
+    static std::vector<float> heat;
+    static int heat_rows = 0;
+    static int heat_stride = 0;
+    static int heat_head = 0;   // index of the row holding the newest line
+    static int heat_count = 0;  // number of valid rows
+    if (heat_rows != n_rows || heat_stride != row_stride) {
+        heat.assign((size_t)n_rows * row_stride, scale_min);
+        heat_rows = n_rows;
+        heat_stride = row_stride;
+        heat_head = 0;
+        heat_count = 0;
+    }
+
+    // Append the current FFT frame as the new newest line, but only every Nth
+    // render so the waterfall scrolls at a readable pace.
+    static const int kScrollDivider = 10;
+    static int scroll_tick = 0;
+    if (++scroll_tick >= kScrollDivider) {
+        scroll_tick = 0;
+        heat_head = (heat_head + n_rows - 1) % n_rows; // step "up" one slot
+        memcpy(&heat[(size_t)heat_head * row_stride], fft, row_stride * sizeof(float));
+        if (heat_count < n_rows) heat_count++;
+    }
+
+    ImGui::InvisibleButton(id, size);
+
+    ImDrawList *dl = window->DrawList;
+
+    // Number of columns to draw: cap at the pixel width so a large bin count
+    // doesn't blow up the rect count.
+    int cols = n_bins;
+    int max_cols = (int)size.x;
+    if (max_cols < 1) max_cols = 1;
+    if (cols > max_cols) cols = max_cols;
+    if (cols < 1) cols = 1;
+
+    float inv_span = (scale_max > scale_min) ? 1.0f / (scale_max - scale_min) : 0.0f;
+    float col_w = size.x / cols;
+
+    for (int r = 0; r < heat_count; r++) {
+        int slot = (heat_head + r) % n_rows;       // r==0 is newest -> top
+        const float *row = &heat[(size_t)slot * row_stride];
+        float y0 = pos.y + r;
+        float y1 = y0 + 1.0f;
+
+        for (int c = 0; c < cols; c++) {
+            // When there are more bins than columns, take the max over the
+            // bins that fall under this column.
+            int b0 = (int)((int64_t)c * n_bins / cols);
+            int b1 = (int)((int64_t)(c + 1) * n_bins / cols);
+            if (b1 <= b0) b1 = b0 + 1;
+            float v = scale_min;
+            for (int b = b0; b < b1 && b < row_stride; b++) {
+                if (row[b] > v) v = row[b];
+            }
+            float t = (v - scale_min) * inv_span;
+            float x0 = pos.x + c * col_w;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + col_w + 1.0f, y1), HeatColor(t));
+        }
+    }
+
+    dl->AddRect(pos, pos + size,
+                ImGui::GetColorU32(ImGuiCol_Border),
+                style.FrameRounding);
+}
+
+// Two-line toggle button: "FFT" over "FRQ". The active mode's line is drawn in
+// the normal text color, the other dimmed. Clicking flips *heatmap. Returns
+// true when toggled.
+bool FftModeToggle(const char *id, bool *heatmap)
+{
+    ImGuiStyle& style = ImGui::GetStyle();
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    ImVec2 pos = window->DC.CursorPos; // in screen space
+
+    float line_h = ImGui::GetTextLineHeight();
+    ImVec2 fft_sz = ImGui::CalcTextSize("FFT");
+    ImVec2 frq_sz = ImGui::CalcTextSize("FRQ");
+    float text_w = fmax(fft_sz.x, frq_sz.x);
+    // No horizontal frame padding: the toggle stands in for the old "FFT" plot
+    // label, so it should be exactly as wide as the text to keep the FFT zoom
+    // knob aligned with the PCM zoom knob above it.
+    ImVec2 size(text_w,
+                line_h * 2.0f + style.FramePadding.y * 2.0f);
+
+    bool clicked = ImGui::InvisibleButton(id, size);
+    if (clicked) *heatmap = !*heatmap;
+
+    ImU32 on_color = ImGui::GetColorU32(ImGuiCol_Text);
+    ImU32 off_color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    if (ImGui::IsItemHovered()) {
+        // Brighten the inactive line a touch to signal interactivity.
+        off_color = ImGui::GetColorU32(ImGuiCol_Text, 0.6f);
+    }
+
+    ImDrawList *dl = window->DrawList;
+    float tx = pos.x;
+    float ty = pos.y + style.FramePadding.y;
+    dl->AddText(ImVec2(tx + (text_w - fft_sz.x) * 0.5f, ty),
+                *heatmap ? off_color : on_color, "FFT");
+    dl->AddText(ImVec2(tx + (text_w - frq_sz.x) * 0.5f, ty + line_h),
+                *heatmap ? on_color : off_color, "FRQ");
+
+    return clicked;
+}
+
 float limit(float t, float small, float big)
 {
     return fmin(fmax(t, small), big);
@@ -476,7 +611,7 @@ bool MainGui()
             case LoadState::Done:
                 appState.loading = false;
                 Play();
-                Message("Loaded: %s", appState.file_path);
+                Message("Playing: %s", appState.file_path);
                 break;
             case LoadState::Failed: {
                 appState.loading = false;
@@ -735,15 +870,29 @@ void DrawAudioPanel()
             appState.wav_len = wav_len;
         }
 
-        ImGui::PlotHistogram("FFT",
-                             calc_fft(),
-                             min(fft_size(), appState.fft_len),  // values_count
-                             0,    // values_offset
-                             nullptr, // overlay_text
-                             0, // scale_min
-                             5, // scale_max
-                             ImVec2(width,100) // graph_size
-                             );
+        int n_bins = min(fft_size(), appState.fft_len);
+        float *fft = calc_fft();
+        if (!appState.freq_heatmap) {
+            ImGui::PlotHistogram("##FFT",
+                                 fft,
+                                 n_bins,  // values_count
+                                 0,    // values_offset
+                                 nullptr, // overlay_text
+                                 0, // scale_min
+                                 5, // scale_max
+                                 ImVec2(width,100) // graph_size
+                                 );
+        } else {
+            DrawFftHeatmap("##FFTHeat", ImVec2(width,100), fft, n_bins, 0, 5);
+        }
+
+        // Tuck the toggle right against the graph using the same inner spacing
+        // the old built-in "FFT" plot label used.
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+
+        // The FFT label doubles as a 2-line toggle between the histogram (FFT)
+        // and the scrolling heatmap (FRQ).
+        FftModeToggle("##FFTMode", &appState.freq_heatmap);
 
         ImGui::SameLine();
 
