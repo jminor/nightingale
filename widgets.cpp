@@ -158,3 +158,59 @@ bool KnobScalar(const char* label, ImGuiDataType data_type, void* p_data, float 
     IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
     return value_changed;
 }
+
+// Draw a single line of text constrained to the available content width.
+// The text is clipped to that width (so it never widens an auto-resizing
+// window) and, when it would overflow, slowly scrolls sideways like a ticker.
+// speed is in pixels per second. Returns true when clicked.
+bool StatusTicker(const char* text, float speed)
+{
+    using namespace ImGui;
+    ImGuiWindow* window = GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    ImGuiContext& g = *GImGui;
+
+    float avail = GetContentRegionAvail().x;
+    if (avail < 1.0f)
+        avail = 1.0f;
+    float line_h = GetTextLineHeight();
+
+    ImVec2 pos = window->DC.CursorPos;
+    ImRect bb(pos, pos + ImVec2(avail, line_h));
+
+    // Reserve exactly the available width so the (possibly long) text never
+    // contributes to the window's content size / auto-resize.
+    ItemSize(ImVec2(avail, line_h), 0.0f);
+    ImGuiID id = window->GetID("##status_ticker");
+    if (!ItemAdd(bb, id))
+        return false;
+
+    bool hovered, held;
+    bool clicked = ButtonBehavior(bb, id, &hovered, &held);
+
+    const ImU32 col = GetColorU32(ImGuiCol_Text);
+    const float text_w = CalcTextSize(text).x;
+
+    PushClipRect(bb.Min, bb.Max, true);
+    if (text_w <= avail) {
+        // Fits: draw left-aligned and reset any scroll offset.
+        window->DrawList->AddText(bb.Min, col, text);
+        window->StateStorage.SetFloat(id, 0.0f);
+    } else {
+        // Overflows: scroll left, repeating with a gap so it loops seamlessly.
+        const float gap = line_h * 3.0f;
+        const float period = text_w + gap;
+        float offset = window->StateStorage.GetFloat(id, 0.0f);
+        offset = fmodf(offset + g.IO.DeltaTime * speed, period);
+        window->StateStorage.SetFloat(id, offset);
+
+        float x = bb.Min.x - offset;
+        window->DrawList->AddText(ImVec2(x, bb.Min.y), col, text);
+        window->DrawList->AddText(ImVec2(x + period, bb.Min.y), col, text);
+    }
+    PopClipRect();
+
+    return clicked;
+}

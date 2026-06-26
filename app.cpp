@@ -738,5 +738,7 @@ void DrawAudioPanel()
 
     ImGui::Spacing();
 
-    ImGui::Text("%s", appState.message);
+    if (StatusTicker(appState.message)) {
+        appState.message[0] = '\0';
+    }
 }
