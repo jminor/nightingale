@@ -7,6 +7,7 @@ bool stop_audio();
 uint32_t sample_rate();
 int num_channels();
 uint64_t num_samples();
+const char *audio_last_error();
 const char *audio_format_str();
 const char *audio_state_str();
 uint64_t current_sample_position();

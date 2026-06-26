@@ -190,7 +190,12 @@ bool LoadAudio(const char* path)
     bool success = load_audio_file(appState.file_path);
 
     if (!success) {
-        Message("Failed to load: %s", path);
+        const char* err = audio_last_error();
+        if (err && err[0]) {
+            Message("Failed to load %s: %s", path, err);
+        } else {
+            Message("Failed to load: %s", path);
+        }
         return false;
     }else{
         Message("Loaded: %s", path);
@@ -574,7 +579,7 @@ void DrawButtons(ImVec2 button_size)
 
     if (IconButton("\uF07C##Load", button_size)) {
         Stop();
-        char* chosenPath = OpenFileDialog("wav,mp3,flac");
+        char* chosenPath = OpenFileDialog("wav,mp3,flac,m4a,mp4,webm,aac,ogg,opus,aiff");
         if (strlen(chosenPath) > 0) {
             if (LoadAudio(chosenPath)) {
                 Play();

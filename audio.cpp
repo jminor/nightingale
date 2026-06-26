@@ -10,10 +10,125 @@
 #include "audio.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <errno.h>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+  #include <process.h>
+  #include <io.h>
+#else
+  #include <unistd.h>
+  #include <spawn.h>
+  #include <sys/wait.h>
+  extern char **environ;
+#endif
 
 #ifndef MIN
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #endif
+
+// Holds the most recent human-readable load error (surfaced in the UI), and the
+// path of a transcoded temp file whose deletion has been deferred (Windows).
+static char __last_error[256] = {0};
+static char __temp_audio_path[1024] = {0};
+
+// Lowercased file extension (without the dot), or "" if there isn't one.
+static std::string file_extension_lower(const char* path)
+{
+    const char* dot = strrchr(path, '.');
+    if (!dot || !dot[1]) return std::string();
+    std::string ext(dot + 1);
+    for (size_t i = 0; i < ext.size(); ++i) ext[i] = (char)tolower((unsigned char)ext[i]);
+    return ext;
+}
+
+// miniaudio decodes wav/mp3/flac natively; everything else goes through ffmpeg.
+static bool needs_transcode(const std::string& ext)
+{
+    return !(ext == "wav" || ext == "mp3" || ext == "flac");
+}
+
+// Transcode an arbitrary media file to a temporary 48kHz/stereo/16-bit WAV using
+// the ffmpeg CLI. The video stream (if any) is dropped via -vn so only audio is
+// kept. On success out_temp_path holds the temp file path; on failure err holds
+// a short human-readable reason. Requires ffmpeg to be installed on PATH.
+static bool transcode_to_temp_wav(const char* input, std::string& out_temp_path, std::string& err)
+{
+#if defined(_WIN32)
+    char tmpdir[MAX_PATH];
+    if (GetTempPathA((DWORD)sizeof(tmpdir), tmpdir) == 0) { err = "could not locate temp directory"; return false; }
+    char tmpfile[MAX_PATH];
+    if (GetTempFileNameA(tmpdir, "ngl", 0, tmpfile) == 0) { err = "could not create temp file"; return false; }
+    out_temp_path = tmpfile;  // ffmpeg's "-f wav" writes a WAV regardless of the suffix
+#else
+    const char* tmpdir = getenv("TMPDIR");
+    if (!tmpdir || !tmpdir[0]) tmpdir = "/tmp";
+    std::string templ(tmpdir);
+    if (templ.empty() || templ[templ.size() - 1] != '/') templ += '/';
+    templ += "nightingale_XXXXXX.wav";
+    std::vector<char> buf(templ.begin(), templ.end());
+    buf.push_back('\0');
+    int fd = mkstemps(buf.data(), 4);  // 4 = length of ".wav"
+    if (fd < 0) { err = "could not create temp file"; return false; }
+    close(fd);
+    out_temp_path = buf.data();
+#endif
+
+    const char* argv[] = {
+        "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+        "-i", input,
+        "-vn", "-ac", "2", "-ar", "48000",
+        "-f", "wav", "-c:a", "pcm_s16le",
+        out_temp_path.c_str(),
+        NULL
+    };
+
+#if defined(_WIN32)
+    intptr_t rc = _spawnvp(_P_WAIT, "ffmpeg", (const char* const*)argv);
+    if (rc == -1) {
+        err = (errno == ENOENT) ? "ffmpeg not found - install ffmpeg to play this format"
+                                : "could not launch ffmpeg";
+        remove(out_temp_path.c_str());
+        return false;
+    }
+    if (rc != 0) {
+        err = "ffmpeg could not decode this file";
+        remove(out_temp_path.c_str());
+        return false;
+    }
+#else
+    pid_t pid;
+    int spawn_rc = posix_spawnp(&pid, "ffmpeg", NULL, NULL, (char* const*)argv, environ);
+    if (spawn_rc != 0) {
+        err = (spawn_rc == ENOENT) ? "ffmpeg not found - install ffmpeg to play this format"
+                                   : "could not launch ffmpeg";
+        unlink(out_temp_path.c_str());
+        return false;
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)) {
+        err = "ffmpeg was interrupted";
+        unlink(out_temp_path.c_str());
+        return false;
+    }
+    int code = WEXITSTATUS(status);
+    if (code == 127) {  // exec convention: command not found
+        err = "ffmpeg not found - install ffmpeg to play this format";
+        unlink(out_temp_path.c_str());
+        return false;
+    }
+    if (code != 0) {
+        err = "ffmpeg could not decode this file";
+        unlink(out_temp_path.c_str());
+        return false;
+    }
+#endif
+    return true;
+}
 
 ma_context context;
 ma_device_config deviceConfig;
@@ -130,6 +245,10 @@ void tear_down_audio()
 {
     ma_device_stop(&device);
     ma_decoder_uninit(&decoder);
+    if (__temp_audio_path[0]) {
+        remove(__temp_audio_path);
+        __temp_audio_path[0] = '\0';
+    }
     ma_device_uninit(&device);
     ma_context_uninit(&context);
 }
@@ -184,6 +303,14 @@ bool load_audio_file(const char* path)
 
     __num_samples = 0;
 
+    // Remove any temp file left over from a previous load (on Windows deletion
+    // is deferred to here; on POSIX the file was already unlinked after opening).
+    if (__temp_audio_path[0]) {
+        remove(__temp_audio_path);
+        __temp_audio_path[0] = '\0';
+    }
+    __last_error[0] = '\0';
+
     ma_node_detach_full(&dataSourceNode);
     if (result != MA_SUCCESS) {
         printf("Warning: Detatch failed?\n");
@@ -193,14 +320,48 @@ bool load_audio_file(const char* path)
         printf("Warning: Un-init data source failed?\n");
     }
 
+    // Formats miniaudio can't decode natively (m4a, mp4, webm, ...) are first
+    // transcoded to a temporary WAV with ffmpeg. We then open that WAV and
+    // immediately unlink it: the decoder keeps the file handle open, so it can
+    // still seek/read for the duration of playback, but the file never lingers
+    // on disk and is reclaimed automatically once the decoder is closed (or if
+    // the app crashes).
+    std::string decode_path = path;
+    std::string temp_path;
+    bool used_temp = false;
+    if (needs_transcode(file_extension_lower(path))) {
+        std::string err;
+        if (!transcode_to_temp_wav(path, temp_path, err)) {
+            snprintf(__last_error, sizeof(__last_error), "%s", err.c_str());
+            printf("Transcode failed for %s: %s\n", path, err.c_str());
+            return false;
+        }
+        decode_path = temp_path;
+        used_temp = true;
+    }
+
     ma_decoder_config decoderConfig = ma_decoder_config_init(deviceConfig.playback.format,
                                                       deviceConfig.playback.channels,
                                                       deviceConfig.sampleRate);
 //    ma_decoder_config decoderConfig = ma_decoder_config_init_default();
-    result = ma_decoder_init_file(path, &decoderConfig, &decoder);
+    result = ma_decoder_init_file(decode_path.c_str(), &decoderConfig, &decoder);
     if (result != MA_SUCCESS) {
-        printf("Could not load file: %s\n", path);
+        if (used_temp) remove(temp_path.c_str());
+        snprintf(__last_error, sizeof(__last_error), "could not decode audio data");
+        printf("Could not load file: %s\n", decode_path.c_str());
         return false;
+    }
+
+    // Open-then-unlink so the temp WAV doesn't persist (see comment above).
+    if (used_temp) {
+#if defined(_WIN32)
+        // Windows can't delete a file that's still open; defer to the next
+        // load / teardown via __temp_audio_path.
+        strncpy(__temp_audio_path, temp_path.c_str(), sizeof(__temp_audio_path) - 1);
+        __temp_audio_path[sizeof(__temp_audio_path) - 1] = '\0';
+#else
+        unlink(temp_path.c_str());
+#endif
     }
 
     ma_format format;
@@ -284,6 +445,11 @@ int num_channels()
 uint64_t num_samples()
 {
     return __num_samples;
+}
+
+const char *audio_last_error()
+{
+    return __last_error;
 }
 
 const char *audio_format_str()
