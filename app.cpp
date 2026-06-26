@@ -731,7 +731,7 @@ void DrawAudioPanel()
         ImGui::SameLine();
 
         float wav_len = appState.wav_len;
-        if (KnobFloat("##PCM Zoom", &wav_len, 10.0f, 1, DataLen(), "%.0f")) {
+        if (KnobFloat("##PCM Zoom", &wav_len, 10.0f, 128, DataLen(), "%.0f")) {
             appState.wav_len = wav_len;
         }
 
