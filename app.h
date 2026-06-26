@@ -25,7 +25,10 @@ struct AppState
     uint32_t fft_len = 256;
 
     char message[1024];
-    
+
+    bool loading = false;        // an async transcode/load is in progress
+    float load_progress = 0.0f;  // 0..1 while transcoding, or negative for indeterminate
+
     bool show_main_window = true;
     bool mini_mode = false;
     bool show_style_editor = false;

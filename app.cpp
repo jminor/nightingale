@@ -19,6 +19,7 @@
 void DrawAudioPanel();
 void DrawButtons(ImVec2 button_size);
 bool LoadAudio(const char* path);
+void BeginLoadAudio(const char* path);
 void Play();
 void Pause();
 void Stop();
@@ -134,7 +135,7 @@ void Style_Mono()
     colors[ImGuiCol_DockingEmptyBg]         = ImVec4(0.20f, 0.20f, 0.20f, 1.00f);
     colors[ImGuiCol_PlotLines]              = ImVec4(0.80f, 0.99f, 0.99f, 1.00f);
     colors[ImGuiCol_PlotLinesHovered]       = ImVec4(0.00f, 1.00f, 1.00f, 1.00f);
-    colors[ImGuiCol_PlotHistogram]          = ImVec4(0.80f, 0.99f, 0.99f, 1.00f);
+    colors[ImGuiCol_PlotHistogram]          = ImVec4(0.80f, 0.99f, 0.99f, 0.55f);
     colors[ImGuiCol_PlotHistogramHovered]   = ImVec4(0.00f, 1.00f, 1.00f, 1.00f);
     colors[ImGuiCol_TextSelectedBg]         = ImVec4(0.00f, 1.00f, 1.00f, 0.22f);
     colors[ImGuiCol_DragDropTarget]         = ImVec4(1.00f, 1.00f, 0.00f, 0.90f);
@@ -201,6 +202,20 @@ bool LoadAudio(const char* path)
         Message("Loaded: %s", path);
         return true;
     }
+}
+
+// Kick off an asynchronous load: the ffmpeg transcode (if any) runs on a
+// background thread so the UI stays responsive and can show a progress bar.
+// MainGui() polls load_audio_poll() each frame to finish the load and start
+// playback. Used by the Load button; the command-line path uses LoadAudio().
+void BeginLoadAudio(const char* path)
+{
+    Stop();
+    strncpy(appState.file_path, path, sizeof(appState.file_path));
+    appState.file_path[sizeof(appState.file_path) - 1] = '\0';
+    appState.loading = true;
+    appState.load_progress = 0.0f;
+    load_audio_begin(appState.file_path);
 }
 
 void MainInit(int argc, char** argv)
@@ -448,6 +463,34 @@ bool MainGui()
     ImGui::SameLine();
     DrawButtons(button_size);
 
+    // Drive the asynchronous transcode/load started by BeginLoadAudio(). This
+    // runs every frame so the progress bar animates while ffmpeg works on a
+    // background thread, and playback starts as soon as the decoder is ready.
+    {
+        float prog = 0.0f;
+        switch (load_audio_poll(&prog)) {
+            case LoadState::Working:
+                appState.loading = true;
+                appState.load_progress = prog;
+                break;
+            case LoadState::Done:
+                appState.loading = false;
+                Play();
+                Message("Loaded: %s", appState.file_path);
+                break;
+            case LoadState::Failed: {
+                appState.loading = false;
+                const char* err = audio_last_error();
+                if (err && err[0]) Message("Failed to load %s: %s", appState.file_path, err);
+                else               Message("Failed to load: %s", appState.file_path);
+                break;
+            }
+            case LoadState::Idle:
+                appState.loading = false;
+                break;
+        }
+    }
+
     // ImGui::SameLine(ImGui::GetContentRegionAvailWidth() - button_size.x + style.ItemSpacing.x);
 
     ImVec2 contentSize = ImGui::GetContentRegionAvail();
@@ -561,11 +604,11 @@ void DrawButtons(ImVec2 button_size)
 
   ImGui::SameLine();
   ImGui::PushStyleVar(
-    ImGuiStyleVar_FrameBorderSize, 
+    ImGuiStyleVar_FrameBorderSize,
     appState.loop ? 2 : 1
     );
   ImGui::PushStyleColor(
-    ImGuiCol_Border, 
+    ImGuiCol_Border,
     style.Colors[appState.loop ? ImGuiCol_PlotLines : ImGuiCol_Border]
     );
   if (IconButton("\uF021##Loop", button_size)) {
@@ -581,9 +624,7 @@ void DrawButtons(ImVec2 button_size)
         Stop();
         char* chosenPath = OpenFileDialog("wav,mp3,flac,m4a,mp4,webm,aac,ogg,opus,aiff");
         if (strlen(chosenPath) > 0) {
-            if (LoadAudio(chosenPath)) {
-                Play();
-            }
+            BeginLoadAudio(chosenPath);
 //            QueueFolder(dlg.getLastDirectory());
         }
         free(chosenPath);
@@ -743,7 +784,33 @@ void DrawAudioPanel()
 
     ImGui::Spacing();
 
-    if (StatusTicker(appState.message)) {
+    if (appState.loading) {
+        // While transcoding, the status line shows a progress bar in place of
+        // the message ticker.
+        char overlay[64];
+        float bar_fraction;
+        if (appState.load_progress >= 0.0f) {
+            snprintf(overlay, sizeof(overlay), "Transcoding %.0f%%", appState.load_progress * 100.0f);
+            bar_fraction = appState.load_progress;
+        } else {
+            // Duration unknown (or Windows): sweep an indeterminate bar.
+            snprintf(overlay, sizeof(overlay), "Transcoding...");
+            float t = (float)ImGui::GetTime();
+            bar_fraction = t - (float)floor(t);
+        }
+
+        // Draw the bar without its built-in overlay (which tracks the fill edge
+        // and so drifts right as it fills), then render the label ourselves
+        // anchored to the left edge so it stays put.
+        ImGui::ProgressBar(bar_fraction, ImVec2(-1.0f, 0.0f), "");
+        ImVec2 bar_min = ImGui::GetItemRectMin();
+        ImVec2 bar_max = ImGui::GetItemRectMax();
+        ImVec2 text_size = ImGui::CalcTextSize(overlay);
+        ImGuiStyle& bar_style = ImGui::GetStyle();
+        ImVec2 text_pos(bar_min.x + bar_style.ItemInnerSpacing.x,
+                        bar_min.y + (bar_max.y - bar_min.y - text_size.y) * 0.5f);
+        ImGui::GetWindowDrawList()->AddText(text_pos, ImGui::GetColorU32(ImGuiCol_Text), overlay);
+    } else if (StatusTicker(appState.message)) {
         appState.message[0] = '\0';
     }
 }

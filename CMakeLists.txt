@@ -40,6 +40,11 @@ set_target_properties(nightingale PROPERTIES COMPILE_FLAGS "-DIMGUI_IMPL_OPENGL_
 
 find_package(OpenGL REQUIRED)
 
+# std::thread (background ffmpeg transcode) needs the platform threads library.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(nightingale Threads::Threads)
+
 include_directories(
     libs/gl3w)
 
